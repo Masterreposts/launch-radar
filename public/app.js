@@ -645,7 +645,7 @@ async function connectWallet(kindHint) {
   const chainIdHex = await provider.request({ method: 'eth_chainId' });
   const chainId = Number(chainIdHex);
 
-  state.wallet = { provider, account, chainId, connected: Boolean(account), kind };
+  state.wallet = { provider, account, chainId, connected: false, kind };
   if (chainId !== BASE_CHAIN_ID) await switchToBase();
   renderTrading();
   render();
@@ -681,7 +681,6 @@ async function switchToBase() {
       }
     } else {
       alert(`Could not switch to Base: ${err && err.message ? err.message : err}`);
-      return;
     }
   }
   const chainIdHex = await provider.request({ method: 'eth_chainId' });
@@ -897,7 +896,7 @@ function hasMomentum(launch) {
 async function autoTradeBaseIfNeeded(launches) {
   if (!state.autoTradeBase || !state.wallet.connected) return;
   if (state.wallet.chainId !== BASE_CHAIN_ID) return;
-  const baseLaunches = launches.filter((launch) => launch.chain === 'base' && launch.address && !launch.hasMarket && hasMomentum(launch));
+  const baseLaunches = launches.filter((launch) => launch.chain === 'base' && launch.address && hasMomentum(launch));
   for (const launch of baseLaunches) {
     const key = String(launch.address).toLowerCase();
     if (state.tradedBase.has(key)) continue;
