@@ -30,6 +30,7 @@ const QUOTER_BASE = '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a';
 const FACTORY_BASE = '0x33128a8fC17869897dcE68Ed026d694621f6FDfD';
 const TRADE_AMOUNT_USDC = '1';
 const TRADE_SLIPPAGE_BPS = 500; // 5%
+const FALLBACK_SLIPPAGE_BPS = 1500; // 15% for DexScreener spot-price quotes
 const WC_PROJECT_ID = '';
 
 const state = {
@@ -828,7 +829,7 @@ async function quoteFromDexScreener(tokenOut, amountIn) {
     // Determine a fee tier that actually has a pool on-chain, so the swap does not revert.
     const fee = await findPoolFee(USDC_BASE, tokenOut);
     if (fee === null) return null;
-    return { amountOut, fee };
+    return { amountOut, fee, fallback: true };
   } catch {
     return null;
   }
@@ -867,7 +868,7 @@ async function quoteOutput(tokenIn, tokenOut, amountIn) {
       });
       if (result && result.length >= 66) {
         const amountOut = BigInt('0x' + result.slice(2, 66));
-        if (amountOut > 0n) return { amountOut, fee };
+        if (amountOut > 0n) return { amountOut, fee, fallback: false };
       }
     } catch (err) {
       // Some wallets return the revert data in the error; try to decode a 96-byte callback revert.
@@ -875,7 +876,7 @@ async function quoteOutput(tokenIn, tokenOut, amountIn) {
       if (revertData && revertData.length >= 2 + 64 * 3) {
         try {
           const amountOut = BigInt('0x' + revertData.slice(2, 66));
-          if (amountOut > 0n) return { amountOut, fee };
+          if (amountOut > 0n) return { amountOut, fee, fallback: false };
         } catch {
           // ignore
         }
@@ -989,17 +990,32 @@ async function executeBuy(launch) {
   const amountIn = usdcToUnits(TRADE_AMOUNT_USDC);
 
   try {
-    const quote = await quoteOutput(USDC_BASE, tokenOut, amountIn);
+    let quote = await quoteOutput(USDC_BASE, tokenOut, amountIn);
     if (!quote) {
       alert('Could not get a price quote for this token. Trade aborted.');
       return;
     }
-    const fee = quote.fee;
-    const amountOutMin = (quote.amountOut * BigInt(10000 - TRADE_SLIPPAGE_BPS)) / 10000n;
+    let fee = quote.fee;
+    let slippageBps = quote.fallback ? FALLBACK_SLIPPAGE_BPS : TRADE_SLIPPAGE_BPS;
+    let amountOutMin = (quote.amountOut * BigInt(10000 - slippageBps)) / 10000n;
     const deadline = Math.floor(Date.now() / 1000) + 600;
 
     // Ensure USDC allowance for the router before swapping.
     await ensureUsdcAllowance(amountIn);
+
+    // Re-quote right before sending the swap for spot-price (fallback) quotes,
+    // so amountOutMin reflects the latest price and does not revert on movement.
+    if (quote.fallback) {
+      const freshQuote = await quoteOutput(USDC_BASE, tokenOut, amountIn);
+      if (!freshQuote) {
+        alert('Could not get a price quote for this token. Trade aborted.');
+        return;
+      }
+      quote = freshQuote;
+      fee = quote.fee;
+      slippageBps = quote.fallback ? FALLBACK_SLIPPAGE_BPS : TRADE_SLIPPAGE_BPS;
+      amountOutMin = (quote.amountOut * BigInt(10000 - slippageBps)) / 10000n;
+    }
 
     const data = buildSwapCalldata(USDC_BASE, tokenOut, fee, state.wallet.account, amountIn, amountOutMin, deadline);
 
