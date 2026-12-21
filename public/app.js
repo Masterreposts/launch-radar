@@ -649,6 +649,9 @@ async function connectWallet(kindHint) {
   if (chainId !== BASE_CHAIN_ID) await switchToBase();
   renderTrading();
   render();
+  if (state.autoTradeBase && state.wallet.connected && state.wallet.chainId === BASE_CHAIN_ID) {
+    void autoTradeBaseIfNeeded(state.launches);
+  }
 }
 
 async function switchToBase() {
