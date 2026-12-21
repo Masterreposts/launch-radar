@@ -30,6 +30,7 @@
         </span>
       </a>
       <div class="topbar-actions">
+        <button id="connectWalletBtn" class="btn" type="button">Connect Wallet</button>
         <a class="btn" href="/follow.html">Follow Dashboard</a>
         <div id="connection" class="status-pill is-loading" role="status" aria-live="polite">
           <span class="status-dot"></span>
@@ -61,6 +62,42 @@
     </section>
 
     <section id="chainSummary" class="chain-summary" aria-label="Chain summary"></section>
+
+    <section class="trading-panel" id="tradingPanel" aria-label="Base trading">
+      <div class="trading-row">
+        <div>
+          <p class="eyebrow">BASE TRADING</p>
+          <h2>Wallet and auto-trade</h2>
+        </div>
+        <div class="trading-status">
+          <span id="walletStatus" class="telegram-status">Wallet not connected</span>
+        </div>
+      </div>
+      <div class="trading-grid">
+        <div class="trading-card">
+          <span class="stat-label">Wallet</span>
+          <span id="walletAddress" class="stat-value">—</span>
+        </div>
+        <div class="trading-card">
+          <span class="stat-label">Network</span>
+          <span id="walletChain" class="stat-value">—</span>
+        </div>
+        <div class="trading-card">
+          <span class="stat-label">Trade size</span>
+          <span class="stat-value">$1 (0.0003 ETH)</span>
+        </div>
+        <div class="trading-card">
+          <span class="stat-label">Slippage</span>
+          <span class="stat-value">5%</span>
+        </div>
+      </div>
+      <div class="trading-actions">
+        <label class="trading-toggle"><input id="autoTradeBase" type="checkbox"> Auto-trade new Base launches</label>
+        <button id="disconnectWalletBtn" class="btn" type="button" hidden>Disconnect</button>
+      </div>
+      <p class="trading-note">Trades use your wallet and need your signature for each transaction. Auto-trade queues buys for new Base launches; your wallet still asks you to approve each one. Real funds are at risk.</p>
+      <div id="tradeLog" class="trade-log"></div>
+    </section>
 
     <section class="feed" aria-labelledby="feedTitle">
       <div class="feed-head">
