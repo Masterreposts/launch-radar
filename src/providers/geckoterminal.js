@@ -53,7 +53,7 @@ export function dexLabel(dexId) {
     .replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-export function normalizeGeckoPools(payload, { chain, network }) {
+export function normalizeGeckoPools(payload, { chain, network, filters = {} } = {}) {
   const included = new Map(
     (Array.isArray(payload?.included) ? payload.included : []).map((item) => [item.id, item.attributes || {}]),
   );
@@ -90,6 +90,18 @@ export function normalizeGeckoPools(payload, { chain, network }) {
       ? baseToken.image_url
       : null;
 
+    const liquidityUsd = toNumber(attributes.reserve_in_usd);
+    const volume24hUsd = toNumber(attributes.volume_usd?.h24);
+    const sells24h = toNumber(attributes.transactions?.h24?.sells);
+    const minLiquidityUsd = toNumber(filters?.minLiquidityUsd);
+    const minVolume24hUsd = toNumber(filters?.minVolume24hUsd);
+    const requireSells = Object.prototype.hasOwnProperty.call(filters || {}, 'requireSells')
+      ? (filters.requireSells !== false && filters.requireSells !== 0 && filters.requireSells !== 'false')
+      : false;
+    if (minLiquidityUsd !== null && (liquidityUsd || 0) < minLiquidityUsd) continue;
+    if (minVolume24hUsd !== null && (volume24hUsd || 0) < minVolume24hUsd) continue;
+    if (requireSells && !(sells24h > 0)) continue;
+
     launches.push({
       id,
       chain,
@@ -104,11 +116,11 @@ export function normalizeGeckoPools(payload, { chain, network }) {
       priceUsd: toNumber(attributes.base_token_price_usd),
       fdvUsd: toNumber(attributes.fdv_usd),
       marketCapUsd: toNumber(attributes.market_cap_usd),
-      liquidityUsd: toNumber(attributes.reserve_in_usd),
-      volume24hUsd: toNumber(attributes.volume_usd?.h24),
+      liquidityUsd,
+      volume24hUsd,
       priceChange24hPct: toNumber(attributes.price_change_percentage?.h24),
       buys24h: toNumber(attributes.transactions?.h24?.buys),
-      sells24h: toNumber(attributes.transactions?.h24?.sells),
+      sells24h,
       quoteSymbol: quoteToken?.symbol || null,
       dexId,
       dexLabel: dexLabel(dexId),
@@ -126,7 +138,7 @@ export function normalizeGeckoPools(payload, { chain, network }) {
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function fetchGeckoLaunches(chain, { fetchImpl = fetch, sleep = defaultSleep, maxRetries = 2 } = {}) {
+export async function fetchGeckoLaunches(chain, { fetchImpl = fetch, sleep = defaultSleep, maxRetries = 2, filters = {} } = {}) {
   const network = GECKO_NETWORKS[chain];
   if (!network) throw new Error(`No GeckoTerminal network for ${chain}`);
 
@@ -172,6 +184,6 @@ export async function fetchGeckoLaunches(chain, { fetchImpl = fetch, sleep = def
       throw new Error('GeckoTerminal returned an unexpected response');
     }
 
-    return normalizeGeckoPools(payload, { chain, network });
+    return normalizeGeckoPools(payload, { chain, network, filters });
   }
 }
