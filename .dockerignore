@@ -1,5 +1,5 @@
 node_modules
-data/state.json
+data/
 *.log
 test/
 launch-radar-top.png
