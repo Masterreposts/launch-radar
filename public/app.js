@@ -28,7 +28,7 @@ const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const SWAP_ROUTER_BASE = '0x2626664c2603336E57B271c5C0b26F421741e481';
 const QUOTER_BASE = '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a';
 const FACTORY_BASE = '0x33128a8fC17869897dcE68Ed026d694621f6FDfD';
-const TRADE_AMOUNT_USDC = '1';
+const TRADE_AMOUNT_USDC = '0.5';
 const TRADE_SLIPPAGE_BPS = 500; // 5%
 const FALLBACK_SLIPPAGE_BPS = 1500; // 15% for DexScreener spot-price quotes
 const WC_PROJECT_ID = '';
@@ -782,23 +782,50 @@ async function findPoolFee(tokenA, tokenB) {
   const provider = state.wallet.provider;
   if (!provider) return null;
   const feeTiers = [10000, 3000, 500, 100];
+  // Uniswap V3 factory indexes pools by sorted token0/token1, so normalize order.
+  const a = String(tokenA).toLowerCase();
+  const b = String(tokenB).toLowerCase();
+  const [t0, t1] = a < b ? [tokenA, tokenB] : [tokenB, tokenA];
+  let bestFee = null;
+  let bestLiquidity = 0n;
   for (const fee of feeTiers) {
     try {
       // Uniswap V3 factory getPool(address,address,uint24) selector 0x1698ee82
-      const data = '0x1698ee82' + addrToWord(tokenA) + addrToWord(tokenB) + uintToWord(fee);
+      const data = '0x1698ee82' + addrToWord(t0) + addrToWord(t1) + uintToWord(fee);
       const result = await provider.request({
         method: 'eth_call',
         params: [{ to: FACTORY_BASE, data }, 'latest'],
       });
       if (result && result.length >= 66) {
         const pool = '0x' + result.slice(26, 66);
-        if (pool && pool !== '0x0000000000000000000000000000000000000000') return fee;
+        if (!pool || pool === '0x0000000000000000000000000000000000000000') continue;
+        // Verify the pool is initialized and has non-zero liquidity.
+        try {
+          const slot0 = await provider.request({
+            method: 'eth_call',
+            params: [{ to: pool, data: '0x3850c7bd' }, 'latest'], // slot0()
+          });
+          if (!slot0 || slot0 === '0x' || BigInt('0x' + slot0.slice(2, 66)) === 0n) continue;
+          const liq = await provider.request({
+            method: 'eth_call',
+            params: [{ to: pool, data: '0x1a686502' }, 'latest'], // liquidity()
+          });
+          if (!liq || liq === '0x') continue;
+          const liquidity = BigInt(liq);
+          if (liquidity <= 0n) continue;
+          if (liquidity > bestLiquidity) {
+            bestLiquidity = liquidity;
+            bestFee = fee;
+          }
+        } catch {
+          continue;
+        }
       }
     } catch {
       // try next fee tier
     }
   }
-  return null;
+  return bestFee;
 }
 
 async function quoteFromDexScreener(tokenOut, amountIn) {
@@ -839,12 +866,40 @@ function extractRevertData(err) {
   if (!err) return null;
   const candidates = [err.data, err.error && err.error.data, err.result, err.body];
   for (const candidate of candidates) {
-    if (typeof candidate === 'string' && candidate.startsWith('0x') && candidate.length >= 66) {
+    if (typeof candidate === 'string' && candidate.startsWith('0x') && candidate.length >= 10) {
       return candidate;
     }
     if (candidate && typeof candidate === 'object') {
       if (typeof candidate.data === 'string' && candidate.data.startsWith('0x')) return candidate.data;
       if (typeof candidate.result === 'string' && candidate.result.startsWith('0x')) return candidate.result;
+    }
+  }
+  // Some wallets nest the revert data under message or as a hex in the error text.
+  const message = err && err.message ? String(err.message) : '';
+  const match = message.match(/0x[0-9a-fA-F]{10,}/);
+  if (match) return match[0];
+  return null;
+}
+
+function decodeAmountOut(revertData) {
+  if (!revertData || typeof revertData !== 'string' || !revertData.startsWith('0x')) return null;
+  const hex = revertData.slice(2);
+  // Try raw 96-byte revert (no selector): first 32 bytes = amountOut.
+  if (hex.length >= 64) {
+    try {
+      const v = BigInt('0x' + hex.slice(0, 64));
+      if (v > 0n) return v;
+    } catch {
+      // ignore
+    }
+  }
+  // Try selector-prefixed (4 bytes selector + 32 bytes amountOut).
+  if (hex.length >= 8 + 64) {
+    try {
+      const v = BigInt('0x' + hex.slice(8, 8 + 64));
+      if (v > 0n) return v;
+    } catch {
+      // ignore
     }
   }
   return null;
@@ -856,31 +911,26 @@ async function quoteOutput(tokenIn, tokenOut, amountIn) {
   const feeTiers = [10000, 3000, 500, 100];
   for (const fee of feeTiers) {
     try {
+      // QuoterV2 quoteExactInputSingle takes a struct: tokenIn, tokenOut, amountIn, fee, sqrtPriceLimitX96.
       const data = '0xc6a5026a' +
         addrToWord(tokenIn) +
         addrToWord(tokenOut) +
-        uintToWord(fee) +
         uintToWord(amountIn) +
+        uintToWord(fee) +
         uintToWord(0);
       const result = await provider.request({
         method: 'eth_call',
         params: [{ to: QUOTER_BASE, data }, 'latest'],
       });
-      if (result && result.length >= 66) {
-        const amountOut = BigInt('0x' + result.slice(2, 66));
-        if (amountOut > 0n) return { amountOut, fee, fallback: false };
+      if (result) {
+        const amountOut = decodeAmountOut(result);
+        if (amountOut && amountOut > 0n) return { amountOut, fee, fallback: false };
       }
     } catch (err) {
-      // Some wallets return the revert data in the error; try to decode a 96-byte callback revert.
+      // QuoterV2 reverts with the quote; extract revert data from the wallet error.
       const revertData = extractRevertData(err);
-      if (revertData && revertData.length >= 2 + 64 * 3) {
-        try {
-          const amountOut = BigInt('0x' + revertData.slice(2, 66));
-          if (amountOut > 0n) return { amountOut, fee, fallback: false };
-        } catch {
-          // ignore
-        }
-      }
+      const amountOut = decodeAmountOut(revertData);
+      if (amountOut && amountOut > 0n) return { amountOut, fee, fallback: false };
       // try next fee tier
     }
   }
