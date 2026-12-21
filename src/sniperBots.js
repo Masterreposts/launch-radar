@@ -50,6 +50,7 @@ export function createSniperBots({ paperTradeStore, logger = console, priceFetch
     const openTrades = paperTradeStore.openTrades();
     if (!openTrades.length) return;
 
+    // Prices already in the snapshot cost no extra feed calls.
     const snapshotPriceById = new Map();
     const needsFetch = [];
     for (const trade of openTrades) {
@@ -63,6 +64,8 @@ export function createSniperBots({ paperTradeStore, logger = console, priceFetch
       }
     }
 
+    // Limit live price fetches per poll to avoid extra 429 errors.
+    // Rotate through open trades so each one is eventually priced.
     const limit = Math.max(0, Number(priceFetchLimit) || 0);
     const toFetch = [];
     if (limit > 0 && needsFetch.length > 0) {
