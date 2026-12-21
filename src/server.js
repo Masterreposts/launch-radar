@@ -6,6 +6,21 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '..', 'public');
 
+function readBody(request) {
+  return new Promise((resolve) => {
+    let data = '';
+    request.on('data', (chunk) => { data += chunk; });
+    request.on('end', () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    request.on('error', () => resolve({}));
+  });
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -60,6 +75,39 @@ export function createServer({
 
       if (request.method === 'GET' && url.pathname === '/api/bots') {
         sendJson(response, 200, { bots: paperBots ? paperBots.getBots() : [] });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/paper-trades/sell-all') {
+        const body = await readBody(request);
+        const percent = body?.percent;
+        const strategy = body?.strategy || null;
+        const candidates = paperTradeStore
+          ? paperTradeStore.list().filter((trade) => trade.status === 'open' && (!strategy || trade.strategy === strategy))
+          : [];
+        const updated = [];
+        for (const trade of candidates) {
+          const result = paperTradeStore.sell(trade.id, percent, trade.currentPrice);
+          if (result) updated.push(result);
+        }
+        sendJson(response, 200, {
+          trades: updated,
+          summary: paperTradeStore ? paperTradeStore.summary() : { total: 0, open: 0, closed: 0, realizedPnlUsd: 0, openSizeUsd: 0 },
+        });
+        return;
+      }
+
+      const sellMatch = url.pathname.match(/^\/api\/paper-trades\/([^/]+)\/sell$/);
+      if (request.method === 'POST' && sellMatch) {
+        const id = decodeURIComponent(sellMatch[1]);
+        const body = await readBody(request);
+        const trade = paperTradeStore ? paperTradeStore.findById(id) : null;
+        if (!trade) {
+          sendJson(response, 404, { error: 'Not found' });
+          return;
+        }
+        const updated = paperTradeStore.sell(id, body?.percent, trade.currentPrice);
+        sendJson(response, 200, { trade: updated });
         return;
       }
 
