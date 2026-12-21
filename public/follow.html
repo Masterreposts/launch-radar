@@ -1,1 +1,101 @@
-PLACEHOLDER
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Follow dashboard for paper trades opened by the sniping bots.">
+  <title>Follow Dashboard — Paper Trades</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235eead4'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2306231f' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='none' stroke='%2306231f' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='1.8' fill='%2306231f'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .follow-page { max-width: 1280px; margin: 0 auto; padding: 46px 28px 36px; }
+    .follow-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 28px; }
+    .follow-card { padding: 18px 20px; border-radius: 16px; border: 1px solid rgba(148,163,184,0.16); background: linear-gradient(150deg, rgba(18,25,36,0.92), rgba(10,14,21,0.84)); }
+    .follow-card .label { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #8c9aaf; font-weight: 700; }
+    .follow-card .value { margin-top: 8px; font-size: 26px; font-weight: 760; letter-spacing: -0.03em; }
+    .trade-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .trade-table th, .trade-table td { padding: 10px 12px; border-bottom: 1px solid rgba(148,163,184,0.1); text-align: left; }
+    .trade-table th { color: #8c9aaf; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+    .status-open { color: #86efac; }
+    .status-closed-target { color: #6ee7b7; }
+    .status-closed-stop { color: #fda4af; }
+    .bots-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-bottom: 28px; }
+    .bot-chip { padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(148,163,184,0.12); background: rgba(6,10,16,0.4); font-size: 12px; }
+    .bot-chip .bot-name { color: #eef2f7; font-weight: 650; }
+    .bot-chip .bot-meta { color: #8c9aaf; font-size: 11px; margin-top: 2px; }
+    @media (max-width: 980px) { .follow-summary, .bots-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+    @media (max-width: 700px) { .follow-summary, .bots-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" aria-label="Launch Radar home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="5"></circle>
+            <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">Follow Dashboard</span>
+          <span class="brand-sub">Paper trades</span>
+        </span>
+      </a>
+      <div class="topbar-actions">
+        <a class="btn" href="/">Launch Radar</a>
+        <button id="refreshBtn" class="btn btn-refresh" type="button">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="follow-page">
+    <section class="hero" style="margin-bottom: 20px;">
+      <div class="hero-copy">
+        <p class="eyebrow">PAPER TRADING · FOLLOW DASHBOARD</p>
+        <h1>Follow the sniping bots.<br><span>Paper trades only.</span></h1>
+        <p class="hero-text">Each chain runs two bots: New Launch and Graduated. Each bot opens a $1 paper trade on qualifying launches. Target profit $2.50, stop loss 30%, sells 100%.</p>
+      </div>
+    </section>
+
+    <section class="follow-summary" id="summary"></section>
+
+    <section style="margin-bottom: 28px;">
+      <h2 style="font-size: 18px; margin: 0 0 12px;">Bots</h2>
+      <div class="bots-grid" id="bots"></div>
+    </section>
+
+    <section style="margin-bottom: 28px;">
+      <h2 style="font-size: 18px; margin: 0 0 12px;">Open trades</h2>
+      <div style="overflow-x: auto;">
+        <table class="trade-table">
+          <thead>
+            <tr>
+              <th>Bot</th><th>Chain</th><th>Token</th><th>Entry</th><th>Current</th><th>P/L</th><th>Opened</th><th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="openTrades"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2 style="font-size: 18px; margin: 0 0 12px;">Closed trades</h2>
+      <div style="overflow-x: auto;">
+        <table class="trade-table">
+          <thead>
+            <tr>
+              <th>Bot</th><th>Chain</th><th>Token</th><th>Entry</th><th>Close</th><th>P/L</th><th>Opened</th><th>Closed</th><th>Reason</th>
+            </tr>
+          </thead>
+          <tbody id="closedTrades"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="/follow.js" defer></script>
+</body>
+</html>
