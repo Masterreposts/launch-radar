@@ -32,7 +32,21 @@ const state = {
   loading: false,
   loaded: false,
   error: null,
+  enabledChains: new Set(CHAIN_ORDER),
 };
+
+try {
+  const stored = localStorage.getItem('launch-radar:enabled-chains');
+  if (stored) {
+    const parsed = JSON.parse(stored);
+    if (Array.isArray(parsed)) {
+      state.enabledChains = new Set(parsed.filter((chain) => CHAIN_ORDER.includes(chain)));
+      if (!state.enabledChains.size) state.enabledChains = new Set(CHAIN_ORDER);
+    }
+  }
+} catch {
+  // ignore storage errors
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -131,8 +145,31 @@ function launchTime(launch) {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
+function chainEnabled(chain) {
+  return state.enabledChains.has(chain);
+}
+
+function toggleChain(chain) {
+  if (state.enabledChains.has(chain)) {
+    if (state.enabledChains.size <= 1) return;
+    state.enabledChains.delete(chain);
+  } else {
+    state.enabledChains.add(chain);
+  }
+  try {
+    localStorage.setItem('launch-radar:enabled-chains', JSON.stringify([...state.enabledChains]));
+  } catch {
+    // ignore storage errors
+  }
+  if (state.filter !== 'all' && !state.enabledChains.has(state.filter)) {
+    state.filter = 'all';
+  }
+  render();
+}
+
 function visibleLaunches() {
   return state.launches
+    .filter((launch) => chainEnabled(launch.chain))
     .filter((launch) => state.filter === 'all' || launch.chain === state.filter)
     .sort((first, second) => launchTime(second) - launchTime(first));
 }
@@ -286,7 +323,8 @@ function renderSummary() {
     const launches = state.launches.filter((launch) => launch.chain === chain);
     const newest = launches[0];
 
-    const card = el('article', 'chain-card');
+    const enabled = chainEnabled(chain);
+    const card = el('article', `chain-card${enabled ? '' : ' is-disabled'}`);
     card.dataset.chain = chain;
 
     const top = el('div', 'chain-card-top');
@@ -294,17 +332,22 @@ function renderSummary() {
     name.append(el('span', 'chain-dot'), document.createTextNode(meta.name));
     const statusClass = info.status === 'ok' ? 'is-ok' : info.status === 'error' ? 'is-error' : '';
     const statusText = info.status === 'ok' ? 'Feed live' : info.status === 'error' ? 'Feed error' : 'Waiting';
-    top.append(name, el('span', `chain-feed-state ${statusClass}`, statusText));
+    const toggle = el('button', `chain-toggle${enabled ? ' is-on' : ' is-off'}`, enabled ? 'On' : 'Off');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-pressed', String(enabled));
+    toggle.addEventListener('click', () => toggleChain(chain));
+    top.append(name, el('span', `chain-feed-state ${statusClass}`, statusText), toggle);
 
     const main = el('div', 'chain-card-main');
+    const countLaunches = enabled ? launches : [];
     main.append(
-      el('span', 'chain-count', String(launches.length)),
-      el('span', 'chain-count-label', launches.length === 1 ? 'launch' : 'launches'),
+      el('span', 'chain-count', String(enabled ? launches.length : 0)),
+      el('span', 'chain-count-label', (enabled ? launches.length : 0) === 1 ? 'launch' : 'launches'),
     );
 
-    const footText = newest
+    const footText = enabled && newest
       ? `Newest: ${newest.symbol} · ${formatAge(newest.createdAt)}`
-      : 'No launches found yet';
+      : enabled ? 'No launches found yet' : 'Filtered out';
     card.append(top, main, el('div', 'chain-card-foot', footText));
     container.append(card);
   }
@@ -329,8 +372,8 @@ function renderTabs() {
     button.append(el('span', '', filter === 'all' ? 'All' : CHAIN_META[filter].label));
 
     const count = filter === 'all'
-      ? state.launches.length
-      : state.launches.filter((launch) => launch.chain === filter).length;
+      ? state.launches.filter((launch) => chainEnabled(launch.chain)).length
+      : (chainEnabled(filter) ? state.launches.filter((launch) => launch.chain === filter).length : 0);
     button.append(el('span', 'tab-count', String(count)));
     button.addEventListener('click', () => {
       state.filter = filter;
