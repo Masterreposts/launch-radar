@@ -601,6 +601,59 @@ function getInjectedProvider() {
   return null;
 }
 
+function attachWalletListeners(provider) {
+  if (!provider || provider._lrListeners) return;
+  provider._lrListeners = true;
+  if (typeof provider.on !== 'function') return;
+  provider.on('accountsChanged', (accounts) => {
+    if (Array.isArray(accounts) && accounts.length) {
+      state.wallet.account = accounts[0];
+      state.wallet.connected = true;
+      renderTrading();
+      render();
+      if (state.autoTradeBase && state.wallet.connected && state.wallet.chainId === BASE_CHAIN_ID) {
+        void autoTradeBaseIfNeeded(state.launches);
+      }
+    } else {
+      state.wallet = { provider: state.wallet.provider, account: null, chainId: state.wallet.chainId, connected: false, kind: state.wallet.kind };
+      renderTrading();
+      render();
+    }
+  });
+  provider.on('chainChanged', (chainIdHex) => {
+    state.wallet.chainId = Number(chainIdHex);
+    renderTrading();
+    render();
+    if (state.autoTradeBase && state.wallet.connected && state.wallet.chainId === BASE_CHAIN_ID) {
+      void autoTradeBaseIfNeeded(state.launches);
+    }
+  });
+}
+
+async function tryAutoReconnect() {
+  const injected = getInjectedProvider();
+  if (!injected) return;
+  const provider = injected.provider;
+  try {
+    const accounts = await provider.request({ method: 'eth_accounts' });
+    if (!Array.isArray(accounts) || !accounts.length) return;
+    const account = accounts[0];
+    const chainIdHex = await provider.request({ method: 'eth_chainId' });
+    const chainId = Number(chainIdHex);
+    state.wallet = { provider, account, chainId, connected: true, kind: injected.kind };
+    if (chainId !== BASE_CHAIN_ID) await switchToBase();
+    attachWalletListeners(provider);
+    renderTrading();
+    render();
+    void refresh();
+    if (state.autoTradeBase && state.wallet.connected && state.wallet.chainId === BASE_CHAIN_ID) {
+      void autoTradeBaseIfNeeded(state.launches);
+    }
+  } catch {
+    // ignore: user has not authorized yet
+  }
+}
+
 async function connectWallet(kindHint) {
   let provider = null;
   let kind = null;
@@ -645,7 +698,8 @@ async function connectWallet(kindHint) {
   const chainIdHex = await provider.request({ method: 'eth_chainId' });
   const chainId = Number(chainIdHex);
 
-  state.wallet = { provider, account, chainId, connected: false, kind };
+  state.wallet = { provider, account, chainId, connected: Boolean(account), kind };
+  attachWalletListeners(provider);
   if (chainId !== BASE_CHAIN_ID) await switchToBase();
   renderTrading();
   render();
@@ -681,6 +735,7 @@ async function switchToBase() {
       }
     } else {
       alert(`Could not switch to Base: ${err && err.message ? err.message : err}`);
+      return;
     }
   }
   const chainIdHex = await provider.request({ method: 'eth_chainId' });
@@ -985,6 +1040,7 @@ function init() {
   }
 
   render();
+  void tryAutoReconnect();
   void refresh();
 
   setInterval(() => {
