@@ -35,6 +35,9 @@ export function createPaperTrade(launch, { botId, botLabel, strategy, now = Date
     targetProfitUsd: PAPER_TRADE_DEFAULTS.targetProfitUsd,
     stopLossPct: PAPER_TRADE_DEFAULTS.stopLossPct,
     sellPct: PAPER_TRADE_DEFAULTS.sellPct,
+    remainingQuantity: quantity,
+    realizedPnlUsd: 0,
+    sells: [],
     status: 'open',
     openedAt: new Date(now).toISOString(),
     closedAt: null,
@@ -54,7 +57,9 @@ export function evaluatePaperTrade(trade, currentPrice, now = Date.now()) {
     return { ...trade, updatedAt: timestamp };
   }
 
-  const pnlUsd = (price - trade.entryPrice) * trade.quantity;
+  const remainingQuantity = toNumber(trade.remainingQuantity);
+  const quantity = remainingQuantity !== null ? remainingQuantity : trade.quantity;
+  const pnlUsd = (price - trade.entryPrice) * quantity + (toNumber(trade.realizedPnlUsd) || 0);
   const lossPct = price < trade.entryPrice
     ? (trade.entryPrice - price) / trade.entryPrice
     : 0;
@@ -74,6 +79,8 @@ export function evaluatePaperTrade(trade, currentPrice, now = Date.now()) {
       closePrice: price,
       pnlUsd,
       soldPct: trade.sellPct,
+      remainingQuantity: 0,
+      realizedPnlUsd: pnlUsd,
     };
   }
 
@@ -85,10 +92,61 @@ export function evaluatePaperTrade(trade, currentPrice, now = Date.now()) {
       closePrice: price,
       pnlUsd,
       soldPct: trade.sellPct,
+      remainingQuantity: 0,
+      realizedPnlUsd: pnlUsd,
     };
   }
 
   return updated;
+}
+
+export function sellPaperTrade(trade, percent, price, now = Date.now()) {
+  if (!trade || trade.status !== 'open') return trade;
+
+  const currentPrice = toNumber(price) !== null ? toNumber(price) : toNumber(trade.currentPrice);
+  if (currentPrice === null) return trade;
+
+  const remainingQuantity = toNumber(trade.remainingQuantity);
+  const quantity = remainingQuantity !== null ? remainingQuantity : toNumber(trade.quantity);
+  if (!quantity || quantity <= 0) return trade;
+
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (pct <= 0) return trade;
+
+  const sellQuantity = quantity * (pct / 100);
+  const delta = (currentPrice - trade.entryPrice) * sellQuantity;
+  const newRemaining = quantity - sellQuantity;
+  const newRealized = (toNumber(trade.realizedPnlUsd) || 0) + delta;
+  const timestamp = new Date(now).toISOString();
+  const sellRecord = { percent: pct, price: currentPrice, quantity: sellQuantity, pnlUsd: delta, at: timestamp };
+  const sells = [...(Array.isArray(trade.sells) ? trade.sells : []), sellRecord];
+
+  if (pct >= 100 || newRemaining <= 1e-12) {
+    return {
+      ...trade,
+      status: 'closed-manual',
+      closedAt: timestamp,
+      closePrice: currentPrice,
+      currentPrice,
+      remainingQuantity: 0,
+      realizedPnlUsd: newRealized,
+      pnlUsd: newRealized,
+      soldPct: 1,
+      sells,
+      updatedAt: timestamp,
+    };
+  }
+
+  const unrealized = (currentPrice - trade.entryPrice) * newRemaining;
+  return {
+    ...trade,
+    remainingQuantity: newRemaining,
+    realizedPnlUsd: newRealized,
+    currentPrice,
+    pnlUsd: newRealized + unrealized,
+    sells,
+    updatedAt: timestamp,
+  };
 }
 
 export function createPaperTradeStore({ file, now = () => Date.now(), logger = console } = {}) {
@@ -156,6 +214,16 @@ export function createPaperTradeStore({ file, now = () => Date.now(), logger = c
     return trades.find((trade) => trade.id === id) || null;
   }
 
+  function sell(id, percent, price, nowOverride = now()) {
+    const index = trades.findIndex((trade) => trade.id === id);
+    if (index === -1) return null;
+    const updated = sellPaperTrade(trades[index], percent, price, nowOverride);
+    if (!updated || updated === trades[index]) return trades[index];
+    trades[index] = updated;
+    save();
+    return updated;
+  }
+
   function summary() {
     const closed = closedTrades();
     const realizedPnl = closed.reduce((sum, trade) => sum + (toNumber(trade.pnlUsd) || 0), 0);
@@ -181,6 +249,7 @@ export function createPaperTradeStore({ file, now = () => Date.now(), logger = c
     add,
     update,
     findById,
+    sell,
     summary,
     getState: () => ({ trades: [...trades] }),
   };
