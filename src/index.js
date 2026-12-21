@@ -43,7 +43,15 @@ async function main() {
     priceFetchStaggerMs: config.paperPriceFetchStaggerMs,
   });
 
-  const aggregator = createAggregator({ cacheTtlMs: config.cacheTtlMs, staggerMs: config.geckoStaggerMs });
+  const aggregator = createAggregator({
+    cacheTtlMs: config.cacheTtlMs,
+    staggerMs: config.geckoStaggerMs,
+    geckoFilters: {
+      minLiquidityUsd: config.minLiquidityUsd,
+      minVolume24hUsd: config.minVolume24hUsd,
+      requireSells: config.requireSells,
+    },
+  });
   const state = store.getState();
   const lastPollMs = state.lastPollAt ? Date.parse(state.lastPollAt) : NaN;
   const isStale = !Number.isFinite(lastPollMs) || Date.now() - lastPollMs > config.baselineIfOlderMs;
