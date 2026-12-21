@@ -27,13 +27,14 @@ export function createAggregator({
   sleep = defaultSleep,
   now = () => Date.now(),
   geckoFilters = {},
+  baseGeckoFilters = null,
 } = {}) {
   const providers = {
     hype: () => fetchHype(),
     bnb: () => fetchGecko('bnb', { filters: geckoFilters }),
     robinhood: () => fetchGecko('robinhood', { filters: geckoFilters }),
     elysium: () => fetchGecko('elysium', { filters: geckoFilters }),
-    base: () => fetchGecko('base', { filters: geckoFilters }),
+    base: () => fetchGecko('base', { filters: baseGeckoFilters || geckoFilters }),
     ethereum: () => fetchGecko('ethereum', { filters: geckoFilters }),
     arc: () => fetchGecko('arc', { filters: geckoFilters }),
     ink: () => fetchGecko('ink', { filters: geckoFilters }),

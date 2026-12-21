@@ -51,6 +51,11 @@ async function main() {
       minVolume24hUsd: config.minVolume24hUsd,
       requireSells: config.requireSells,
     },
+    baseGeckoFilters: {
+      minLiquidityUsd: config.baseMinLiquidityUsd,
+      minVolume24hUsd: config.baseMinVolume24hUsd,
+      requireSells: config.baseRequireSells,
+    },
   });
   const state = store.getState();
   const lastPollMs = state.lastPollAt ? Date.parse(state.lastPollAt) : NaN;
