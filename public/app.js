@@ -24,9 +24,10 @@ const FILTERS = ['all', ...CHAIN_ORDER];
 const BASE_CHAIN_ID = 8453;
 const BASE_CHAIN_HEX = '0x2105';
 const WETH_BASE = '0x4200000000000000000000000000000000000006';
+const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const SWAP_ROUTER_BASE = '0x2626664c2603336E57B271c5C0b26F421741e481';
 const QUOTER_BASE = '0x3d4e461371926089832c2386bd02a78d5f034138';
-const TRADE_AMOUNT_ETH = '0.0003';
+const TRADE_AMOUNT_USDC = '1';
 const TRADE_SLIPPAGE_BPS = 500; // 5%
 const WC_PROJECT_ID = '';
 
@@ -578,6 +579,13 @@ function ethToWei(eth) {
   return BigInt(whole) * 10n ** 18n + BigInt(frac || '0');
 }
 
+function usdcToUnits(usdc) {
+  const parts = String(usdc).split('.');
+  const whole = parts[0] || '0';
+  const frac = (parts[1] || '').padEnd(6, '0').slice(0, 6);
+  return BigInt(whole) * 10n ** 6n + BigInt(frac || '0');
+}
+
 function addrToWord(address) {
   return BigInt(address).toString(16).padStart(64, '0');
 }
@@ -692,17 +700,17 @@ function disconnectWallet() {
   render();
 }
 
-async function quoteOutput(tokenOut, amountInWei) {
+async function quoteOutput(tokenIn, tokenOut, amountIn) {
   const provider = state.wallet.provider;
   if (!provider) return null;
   const feeTiers = [10000, 3000, 500, 100];
   for (const fee of feeTiers) {
     try {
       const data = '0xc6a5026a' +
-        addrToWord(WETH_BASE) +
+        addrToWord(tokenIn) +
         addrToWord(tokenOut) +
         uintToWord(fee) +
-        uintToWord(amountInWei) +
+        uintToWord(amountIn) +
         uintToWord(0);
       const result = await provider.request({
         method: 'eth_call',
@@ -719,58 +727,127 @@ async function quoteOutput(tokenOut, amountInWei) {
   return null;
 }
 
-function buildSwapCalldata(tokenOut, fee, recipient, amountInWei, amountOutMinWei, deadline) {
+function buildSwapCalldata(tokenIn, tokenOut, fee, recipient, amountIn, amountOutMin, deadline) {
   return '0x414bf389' +
-    addrToWord(WETH_BASE) +
+    addrToWord(tokenIn) +
     addrToWord(tokenOut) +
     uintToWord(fee) +
     addrToWord(recipient) +
     uintToWord(deadline) +
-    uintToWord(amountInWei) +
-    uintToWord(amountOutMinWei) +
+    uintToWord(amountIn) +
+    uintToWord(amountOutMin) +
     uintToWord(0);
 }
 
+async function waitForReceipt(txHash, timeoutMs = 180000) {
+  const provider = state.wallet.provider;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const receipt = await provider.request({
+        method: 'eth_getTransactionReceipt',
+        params: [txHash],
+      });
+      if (receipt) return receipt;
+    } catch {
+      // not mined yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  throw new Error('Timed out waiting for the approval transaction to be mined.');
+}
+
+async function ensureUsdcAllowance(amount) {
+  const provider = state.wallet.provider;
+  const account = state.wallet.account;
+  // Check current allowance.
+  let allowance = 0n;
+  try {
+    const data = '0xdd62ed3e' + addrToWord(account) + addrToWord(SWAP_ROUTER_BASE);
+    const result = await provider.request({
+      method: 'eth_call',
+      params: [{ to: USDC_BASE, data }, 'latest'],
+    });
+    if (result && result.length >= 66) allowance = BigInt('0x' + result.slice(2, 66));
+  } catch {
+    allowance = 0n;
+  }
+  if (allowance >= amount) return;
+  // Send approve tx for the exact amount (user signs), then wait for it to mine.
+  const approveData = '0x095ea7b3' + addrToWord(SWAP_ROUTER_BASE) + uintToWord(amount);
+  const txHash = await provider.request({
+    method: 'eth_sendTransaction',
+    params: [{ from: account, to: USDC_BASE, data: approveData, value: '0x0' }],
+  });
+  await waitForReceipt(txHash);
+}
+
 async function executeBuy(launch) {
+  const tokenOut = launch.address;
+  const tokenKey = String(tokenOut || '').toLowerCase();
+  const validToken = /^0x[0-9a-fA-F]{40}$/.test(tokenKey);
+
+  // Set the in-progress flag at the very start, before any await, to close
+  // the double-submit race window. Cleared on every early return below.
+  if (validToken) {
+    state.tradingInProgress.add(tokenKey);
+    setBuyButtonsPending(tokenKey, true);
+  }
+
   if (!state.wallet.connected) {
     await connectWallet();
-    if (!state.wallet.connected) return;
+    if (!state.wallet.connected) {
+      if (validToken) {
+        state.tradingInProgress.delete(tokenKey);
+        setBuyButtonsPending(tokenKey, false);
+      }
+      return;
+    }
   }
   if (state.wallet.chainId !== BASE_CHAIN_ID) {
     await switchToBase();
-    if (state.wallet.chainId !== BASE_CHAIN_ID) return;
+    if (state.wallet.chainId !== BASE_CHAIN_ID) {
+      if (validToken) {
+        state.tradingInProgress.delete(tokenKey);
+        setBuyButtonsPending(tokenKey, false);
+      }
+      return;
+    }
   }
 
-  const tokenOut = launch.address;
-  if (!tokenOut || !/^0x[0-9a-fA-F]{40}$/.test(tokenOut)) {
+  if (!tokenOut || !validToken) {
     alert('No token address for this launch.');
+    if (validToken) {
+      state.tradingInProgress.delete(tokenKey);
+      setBuyButtonsPending(tokenKey, false);
+    }
     return;
   }
 
-  const amountInWei = ethToWei(TRADE_AMOUNT_ETH);
-  const tokenKey = String(tokenOut).toLowerCase();
-  state.tradingInProgress.add(tokenKey);
-  setBuyButtonsPending(tokenKey, true);
-  const quote = await quoteOutput(tokenOut, amountInWei);
-  if (!quote) {
-    state.tradingInProgress.delete(tokenKey);
-    setBuyButtonsPending(tokenKey, false);
-    alert('Could not get a price quote for this token. Trade aborted.');
-    return;
-  }
-  const fee = quote.fee;
-  const amountOutMinWei = (quote.amountOut * BigInt(10000 - TRADE_SLIPPAGE_BPS)) / 10000n;
-  const deadline = Math.floor(Date.now() / 1000) + 600;
-  const data = buildSwapCalldata(tokenOut, fee, state.wallet.account, amountInWei, amountOutMinWei, deadline);
+  const amountIn = usdcToUnits(TRADE_AMOUNT_USDC);
 
   try {
+    const quote = await quoteOutput(USDC_BASE, tokenOut, amountIn);
+    if (!quote) {
+      alert('Could not get a price quote for this token. Trade aborted.');
+      return;
+    }
+    const fee = quote.fee;
+    const amountOutMin = (quote.amountOut * BigInt(10000 - TRADE_SLIPPAGE_BPS)) / 10000n;
+    const deadline = Math.floor(Date.now() / 1000) + 600;
+
+    // Ensure USDC allowance for the router before swapping.
+    await ensureUsdcAllowance(amountIn);
+
+    const data = buildSwapCalldata(USDC_BASE, tokenOut, fee, state.wallet.account, amountIn, amountOutMin, deadline);
+
     const txHash = await state.wallet.provider.request({
       method: 'eth_sendTransaction',
       params: [{
         from: state.wallet.account,
         to: SWAP_ROUTER_BASE,
         data,
-        value: '0x' + amountInWei.toString(16),
+        value: '0x0',
       }],
     });
     const entry = `${new Date().toLocaleTimeString()} · ${launch.symbol || tokenOut} · ${txHash}`;
@@ -797,15 +874,28 @@ async function executeBuy(launch) {
     }
     alert(`Trade failed: ${err && err.message ? err.message : err}`);
   } finally {
-    state.tradingInProgress.delete(tokenKey);
-    setBuyButtonsPending(tokenKey, false);
+    if (validToken) {
+      state.tradingInProgress.delete(tokenKey);
+      setBuyButtonsPending(tokenKey, false);
+    }
   }
+}
+
+function hasMomentum(launch) {
+  const pct = toNumber(launch.priceChange24hPct);
+  if (pct !== null && pct > 0) return true;
+  const buys = toNumber(launch.buys24h);
+  const sells = toNumber(launch.sells24h);
+  if (buys !== null && sells !== null && buys > 0 && buys >= sells) return true;
+  const vol = toNumber(launch.volume24hUsd);
+  if (vol !== null && vol > 0) return true;
+  return false;
 }
 
 async function autoTradeBaseIfNeeded(launches) {
   if (!state.autoTradeBase || !state.wallet.connected) return;
   if (state.wallet.chainId !== BASE_CHAIN_ID) return;
-  const baseLaunches = launches.filter((launch) => launch.chain === 'base' && launch.address);
+  const baseLaunches = launches.filter((launch) => launch.chain === 'base' && launch.address && !launch.hasMarket && hasMomentum(launch));
   for (const launch of baseLaunches) {
     const key = String(launch.address).toLowerCase();
     if (state.tradedBase.has(key)) continue;
@@ -884,7 +974,7 @@ function init() {
       try {
         localStorage.setItem('launch-radar:auto-trade-base', state.autoTradeBase ? '1' : '0');
       } catch {
-        // ignore
+        // ignore storage errors
       }
       if (state.autoTradeBase && state.wallet.connected) {
         void autoTradeBaseIfNeeded(state.launches);
