@@ -1,0 +1,107 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const publicDir = path.resolve(__dirname, '..', 'public');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(response, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  response.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  response.end(body);
+}
+
+export function createServer({
+  aggregator,
+  getBotStatus = () => ({ enabled: false, connected: false, username: null }),
+  logger = console,
+}) {
+  return http.createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url || '/', 'http://localhost');
+
+      if (request.method === 'GET' && url.pathname === '/api/launches') {
+        const snapshot = await aggregator.getSnapshot();
+        sendJson(response, 200, { ...snapshot, bot: getBotStatus() });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/healthz') {
+        sendJson(response, 200, { ok: true });
+        return;
+      }
+
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        sendJson(response, 405, { error: 'Method not allowed' });
+        return;
+      }
+
+      let pathname;
+      try {
+        pathname = decodeURIComponent(url.pathname);
+      } catch {
+        sendJson(response, 400, { error: 'Bad request' });
+        return;
+      }
+
+      const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      const filePath = path.resolve(publicDir, relativePath);
+      if (filePath !== publicDir && !filePath.startsWith(publicDir + path.sep)) {
+        sendJson(response, 403, { error: 'Forbidden' });
+        return;
+      }
+
+      let stat = null;
+      try {
+        stat = await fs.promises.stat(filePath);
+      } catch {
+        stat = null;
+      }
+
+      if (!stat || !stat.isFile()) {
+        if (path.extname(relativePath) === '') {
+          const html = await fs.promises.readFile(path.join(publicDir, 'index.html'));
+          response.writeHead(200, {
+            'Content-Type': MIME_TYPES['.html'],
+            'Cache-Control': 'no-cache',
+          });
+          response.end(request.method === 'HEAD' ? undefined : html);
+          return;
+        }
+        sendJson(response, 404, { error: 'Not found' });
+        return;
+      }
+
+      const extension = path.extname(filePath).toLowerCase();
+      const body = await fs.promises.readFile(filePath);
+      response.writeHead(200, {
+        'Content-Type': MIME_TYPES[extension] || 'application/octet-stream',
+        'Cache-Control': extension === '.html' ? 'no-cache' : 'public, max-age=300',
+        'Content-Length': body.length,
+      });
+      response.end(request.method === 'HEAD' ? undefined : body);
+    } catch (err) {
+      logger.error(`HTTP request failed: ${err.message}`);
+      if (!response.headersSent) {
+        sendJson(response, 500, { error: 'Internal server error' });
+      } else {
+        response.end();
+      }
+    }
+  });
+}
