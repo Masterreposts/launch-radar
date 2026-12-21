@@ -64,7 +64,8 @@ try {
 }
 
 try {
-  state.autoTradeBase = localStorage.getItem('launch-radar:auto-trade-base') === '1';
+  const storedAutoTrade = localStorage.getItem('launch-radar:auto-trade-base');
+  state.autoTradeBase = storedAutoTrade === null ? true : storedAutoTrade === '1';
   const traded = localStorage.getItem('launch-radar:traded-base');
   if (traded) state.tradedBase = new Set(JSON.parse(traded));
   const log = localStorage.getItem('launch-radar:trade-log');
