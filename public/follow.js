@@ -1,181 +1,138 @@
-const CHAIN_META = {
-  hype: { label: 'HYPE' },
-  bnb: { label: 'BNB' },
-  robinhood: { label: 'Robinhood' },
-  elysium: { label: 'Elysium' },
-  base: { label: 'Base' },
-  ethereum: { label: 'ETH' },
-  arc: { label: 'Arc' },
-  ink: { label: 'Ink' },
-};
+const summaryEl = document.getElementById('summary');
+const botsEl = document.getElementById('bots');
+const newOpenEl = document.getElementById('newOpenTrades');
+const newClosedEl = document.getElementById('newClosedTrades');
+const gradOpenEl = document.getElementById('gradOpenTrades');
+const gradClosedEl = document.getElementById('gradClosedTrades');
+const newSellBar = document.getElementById('newSellBar');
+const gradSellBar = document.getElementById('gradSellBar');
+const refreshBtn = document.getElementById('refreshBtn');
 
-function toNumber(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const number = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(number) ? number : null;
+function money(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return `$${number.toFixed(4)}`.replace(/\.?0+$/, (match) => (match.startsWith('.') ? match : ''));
 }
 
-function formatUsd(value) {
-  const number = toNumber(value);
-  if (number === null) return '—';
-  if (number === 0) return '$0';
-  const absolute = Math.abs(number);
-  if (absolute >= 1e9) return `$${(number / 1e9).toFixed(2)}B`;
-  if (absolute >= 1e6) return `$${(number / 1e6).toFixed(2)}M`;
-  if (absolute >= 1e3) return `$${(number / 1e3).toFixed(1)}K`;
-  if (absolute >= 1) return `$${number.toFixed(2)}`;
-  if (absolute >= 0.01) return `$${number.toFixed(4)}`;
-  if (absolute >= 0.0001) return `$${number.toFixed(6)}`;
-  return `$${number.toFixed(8)}`;
+function money2(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return `$${number.toFixed(2)}`;
 }
 
-function formatAge(iso) {
-  if (!iso) return '—';
-  const created = Date.parse(iso);
-  if (!Number.isFinite(created)) return '—';
-  const seconds = Math.max(0, Math.floor((Date.now() - created) / 1000));
-  if (seconds < 5) return 'just now';
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.floor(hours / 24)}d ago`;
+function shortDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-function el(tag, text = '') {
-  const node = document.createElement(tag);
-  if (text !== '' && text !== null && text !== undefined) node.textContent = String(text);
-  return node;
+function statusClass(status) {
+  return `status-${String(status || '').replace(/[^a-z-]/g, '')}`;
 }
 
-function td(text, className = '') {
-  const cell = el('td', text);
-  if (className) cell.className = className;
-  return cell;
+function tradeRowOpen(trade) {
+  const bot = trade.botLabel || trade.botId;
+  const pnl = Number(trade.pnlUsd);
+  const pnlClass = pnl >= 0 ? 'status-open' : 'status-closed-stop';
+  return `<tr>
+    <td>${bot}</td>
+    <td>${trade.chain}</td>
+    <td>${trade.symbol || trade.address}</td>
+    <td>${money(trade.entryPrice)}</td>
+    <td>${money(trade.currentPrice)}</td>
+    <td class="${pnlClass}">${money2(pnl)}</td>
+    <td>${shortDate(trade.openedAt)}</td>
+    <td class="${statusClass(trade.status)}">${trade.status}</td>
+  </tr>`;
 }
 
-function renderSummary(data) {
-  const container = document.getElementById('summary');
-  container.replaceChildren();
-  const summary = data.summary || {};
-  const items = [
-    ['Total trades', summary.total ?? 0],
-    ['Open trades', summary.open ?? 0],
-    ['Closed trades', summary.closed ?? 0],
-    ['Realized P/L', formatUsd(summary.realizedPnlUsd ?? 0)],
-  ];
-  for (const [label, value] of items) {
-    const card = el('div', '');
-    card.className = 'follow-card';
-    card.append(el('div', label), el('div', String(value)));
-    card.querySelector('div').className = 'label';
-    card.querySelector('div:last-child').className = 'value';
-    container.append(card);
-  }
+function tradeRowClosed(trade) {
+  const bot = trade.botLabel || trade.botId;
+  const pnl = Number(trade.pnlUsd);
+  const pnlClass = pnl >= 0 ? 'status-open' : 'status-closed-stop';
+  return `<tr>
+    <td>${bot}</td>
+    <td>${trade.chain}</td>
+    <td>${trade.symbol || trade.address}</td>
+    <td>${money(trade.entryPrice)}</td>
+    <td>${money(trade.closePrice)}</td>
+    <td class="${pnlClass}">${money2(pnl)}</td>
+    <td>${shortDate(trade.openedAt)}</td>
+    <td>${shortDate(trade.closedAt)}</td>
+    <td class="${statusClass(trade.status)}">${trade.status}</td>
+  </tr>`;
 }
 
-function renderBots(data) {
-  const container = document.getElementById('bots');
-  container.replaceChildren();
-  const bots = data.bots || [];
-  for (const bot of bots) {
-    const chip = el('div', '');
-    chip.className = 'bot-chip';
-    const name = el('div', `${CHAIN_META[bot.chain]?.label || bot.chain} · ${bot.label}`);
-    name.className = 'bot-name';
-    const meta = el('div', bot.strategy);
-    meta.className = 'bot-meta';
-    chip.append(name, meta);
-    container.append(chip);
-  }
+function renderSellBar(container, strategy) {
+  const percents = [10, 30, 50, 70, 100];
+  container.innerHTML = percents.map((p) => `<button class="sell-btn" data-strategy="${strategy}" data-percent="${p}">Sell ${p}% (all open)</button>`).join('');
+  container.querySelectorAll('.sell-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const strategy = btn.dataset.strategy;
+      const percent = Number(btn.dataset.percent);
+      btn.disabled = true;
+      try {
+        await fetch('/api/paper-trades/sell-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ percent, strategy }),
+        });
+        await load();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
-function renderOpenTrades(data) {
-  const tbody = document.getElementById('openTrades');
-  tbody.replaceChildren();
-  const trades = (data.trades || []).filter((trade) => trade.status === 'open');
-  if (!trades.length) {
-    const row = document.createElement('tr');
-    const cell = td('No open paper trades yet.');
-    cell.colSpan = 8;
-    row.append(cell);
-    tbody.append(row);
-    return;
-  }
-  for (const trade of trades) {
-    const row = document.createElement('tr');
-    const pnl = toNumber(trade.pnlUsd) || 0;
-    const pnlClass = pnl >= 0 ? 'status-open' : 'status-closed-stop';
-    row.append(
-      td(`${CHAIN_META[trade.chain]?.label || trade.chain} ${trade.botLabel}`),
-      td(CHAIN_META[trade.chain]?.label || trade.chain),
-      td(`$${trade.symbol}`),
-      td(formatUsd(trade.entryPrice)),
-      td(formatUsd(trade.currentPrice)),
-      td(formatUsd(pnl), pnlClass),
-      td(formatAge(trade.openedAt)),
-      td('Open', 'status-open'),
-    );
-    tbody.append(row);
-  }
+async function load() {
+  const [tradesRes, botsRes] = await Promise.all([
+    fetch('/api/paper-trades'),
+    fetch('/api/bots'),
+  ]);
+  const tradesPayload = await tradesRes.json();
+  const botsPayload = await botsRes.json();
+
+  const trades = Array.isArray(tradesPayload.trades) ? tradesPayload.trades : [];
+  const summary = tradesPayload.summary || {};
+  const bots = Array.isArray(botsPayload.bots) ? botsPayload.bots : [];
+
+  summaryEl.innerHTML = `
+    <div class="follow-card"><div class="label">Total trades</div><div class="value">${summary.total ?? 0}</div></div>
+    <div class="follow-card"><div class="label">Open</div><div class="value">${summary.open ?? 0}</div></div>
+    <div class="follow-card"><div class="label">Closed</div><div class="value">${summary.closed ?? 0}</div></div>
+    <div class="follow-card"><div class="label">Realized P/L</div><div class="value">${money2(summary.realizedPnlUsd ?? 0)}</div></div>
+  `;
+
+  botsEl.innerHTML = bots.map((bot) => `
+    <div class="bot-chip">
+      <div class="bot-name">${bot.label}</div>
+      <div class="bot-meta">${bot.chain} · ${bot.strategy} · ${bot.openTrades} open</div>
+    </div>
+  `).join('');
+
+  const newTrades = trades.filter((t) => t.strategy === 'new-launch');
+  const gradTrades = trades.filter((t) => t.strategy === 'graduated');
+
+  const renderOpen = (list, el) => {
+    const open = list.filter((t) => t.status === 'open');
+    el.innerHTML = open.length ? open.map(tradeRowOpen).join('') : '<tr><td colspan="8" style="color:#8c9aaf;">No open trades.</td></tr>';
+  };
+  const renderClosed = (list, el) => {
+    const closed = list.filter((t) => t.status !== 'open');
+    el.innerHTML = closed.length ? closed.map(tradeRowClosed).join('') : '<tr><td colspan="9" style="color:#8c9aaf;">No closed trades.</td></tr>';
+  };
+
+  renderOpen(newTrades, newOpenEl);
+  renderClosed(newTrades, newClosedEl);
+  renderOpen(gradTrades, gradOpenEl);
+  renderClosed(gradTrades, gradClosedEl);
+
+  renderSellBar(newSellBar, 'new-launch');
+  renderSellBar(gradSellBar, 'graduated');
 }
 
-function renderClosedTrades(data) {
-  const tbody = document.getElementById('closedTrades');
-  tbody.replaceChildren();
-  const trades = (data.trades || []).filter((trade) => trade.status !== 'open');
-  if (!trades.length) {
-    const row = document.createElement('tr');
-    const cell = td('No closed paper trades yet.');
-    cell.colSpan = 9;
-    row.append(cell);
-    tbody.append(row);
-    return;
-  }
-  for (const trade of trades) {
-    const row = document.createElement('tr');
-    const pnl = toNumber(trade.pnlUsd) || 0;
-    const pnlClass = pnl >= 0 ? 'status-closed-target' : 'status-closed-stop';
-    const reason = trade.status === 'closed-target' ? 'Target hit' : trade.status === 'closed-stop' ? 'Stop loss' : trade.status;
-    row.append(
-      td(`${CHAIN_META[trade.chain]?.label || trade.chain} ${trade.botLabel}`),
-      td(CHAIN_META[trade.chain]?.label || trade.chain),
-      td(`$${trade.symbol}`),
-      td(formatUsd(trade.entryPrice)),
-      td(formatUsd(trade.closePrice)),
-      td(formatUsd(pnl), pnlClass),
-      td(formatAge(trade.openedAt)),
-      td(formatAge(trade.closedAt)),
-      td(reason),
-    );
-    tbody.append(row);
-  }
-}
-
-async function refresh() {
-  const button = document.getElementById('refreshBtn');
-  if (button) button.disabled = true;
-  try {
-    const response = await fetch('/api/paper-trades', { cache: 'no-store' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    renderSummary(data);
-    renderBots(data);
-    renderOpenTrades(data);
-    renderClosedTrades(data);
-  } catch (err) {
-    console.error(err);
-  } finally {
-    if (button) button.disabled = false;
-  }
-}
-
-function init() {
-  const button = document.getElementById('refreshBtn');
-  if (button) button.addEventListener('click', () => { void refresh(); });
-  void refresh();
-  setInterval(() => { void refresh(); }, 30000);
-}
-
-init();
+refreshBtn.addEventListener('click', load);
+load();
+setInterval(load, 30000);
