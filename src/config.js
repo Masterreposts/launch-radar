@@ -41,6 +41,9 @@ export const config = {
   geckoStaggerMs: intFromEnv('GECKO_STAGGER_MS', 250, { min: 0 }),
   paperPriceFetchLimit: intFromEnv('PAPER_PRICE_FETCH_LIMIT', 3, { min: 0 }),
   paperPriceFetchStaggerMs: intFromEnv('PAPER_PRICE_FETCH_STAGGER_MS', 250, { min: 0 }),
+  minLiquidityUsd: intFromEnv('MIN_LIQUIDITY_USD', 1000, { min: 0 }),
+  minVolume24hUsd: intFromEnv('MIN_VOLUME_24H_USD', 100, { min: 0 }),
+  requireSells: (process.env.REQUIRE_SELLS || 'true').toLowerCase() !== 'false',
   stateFile: process.env.STATE_FILE
     ? path.resolve(rootDir, process.env.STATE_FILE)
     : path.join(rootDir, 'data', 'state.json'),
