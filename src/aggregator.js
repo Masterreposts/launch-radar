@@ -34,7 +34,7 @@ export function createAggregator({
     bnb: () => fetchGecko('bnb', { filters: geckoFilters }),
     robinhood: () => fetchGecko('robinhood', { filters: geckoFilters }),
     elysium: () => fetchGecko('elysium', { filters: geckoFilters }),
-    base: () => fetchGecko('base', { filters: baseGeckoFilters || geckoFilters }),
+    base: () => fetchGecko('base', { filters: baseGeckoFilters || geckoFilters, maxRetries: 4 }),
     ethereum: () => fetchGecko('ethereum', { filters: geckoFilters }),
     arc: () => fetchGecko('arc', { filters: geckoFilters }),
     ink: () => fetchGecko('ink', { filters: geckoFilters }),
