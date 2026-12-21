@@ -26,7 +26,7 @@ const BASE_CHAIN_HEX = '0x2105';
 const WETH_BASE = '0x4200000000000000000000000000000000000006';
 const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const SWAP_ROUTER_BASE = '0x2626664c2603336E57B271c5C0b26F421741e481';
-const QUOTER_BASE = '0x3d4e461371926089832c2386bd02a78d5f034138';
+const QUOTER_BASE = '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a';
 const TRADE_AMOUNT_USDC = '1';
 const TRADE_SLIPPAGE_BPS = 500; // 5%
 const WC_PROJECT_ID = '';
@@ -758,6 +758,70 @@ function disconnectWallet() {
   render();
 }
 
+async function fetchTokenDecimals(tokenAddress) {
+  const provider = state.wallet.provider;
+  if (!provider) return 18;
+  try {
+    const result = await provider.request({
+      method: 'eth_call',
+      params: [{ to: tokenAddress, data: '0x313ce567' }, 'latest'],
+    });
+    if (result && result.length >= 66) {
+      const decimals = Number(BigInt('0x' + result.slice(2, 66)));
+      if (Number.isFinite(decimals) && decimals >= 0 && decimals <= 36) return decimals;
+    }
+  } catch {
+    // ignore
+  }
+  return 18;
+}
+
+async function quoteFromDexScreener(tokenOut, amountIn) {
+  try {
+    const response = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${tokenOut}`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const pairs = Array.isArray(data && data.pairs) ? data.pairs : [];
+    const basePairs = pairs.filter((pair) => pair && pair.chainId === 'base');
+    if (!basePairs.length) return null;
+    // Prefer a pair quoted in USDC or WETH on Base.
+    const usdcPair = basePairs.find((pair) =>
+      pair.quoteToken && (String(pair.quoteToken.symbol || '').toUpperCase() === 'USDC' ||
+        String(pair.quoteToken.address || '').toLowerCase() === USDC_BASE.toLowerCase()),
+    );
+    const pair = usdcPair || basePairs[0];
+    const priceUsd = Number(pair && pair.priceUsd);
+    if (!Number.isFinite(priceUsd) || priceUsd <= 0) return null;
+    const decimals = await fetchTokenDecimals(tokenOut);
+    // amountIn is in USDC (6 decimals) => USD value = amountIn / 1e6.
+    const amountInUsd = Number(amountIn) / 1e6;
+    const amountOutTokens = amountInUsd / priceUsd;
+    if (!Number.isFinite(amountOutTokens) || amountOutTokens <= 0) return null;
+    const amountOut = BigInt(Math.floor(amountOutTokens * 10 ** decimals));
+    if (amountOut <= 0n) return null;
+    return { amountOut, fee: 500 };
+  } catch {
+    return null;
+  }
+}
+
+function extractRevertData(err) {
+  if (!err) return null;
+  const candidates = [err.data, err.error && err.error.data, err.result, err.body];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.startsWith('0x') && candidate.length >= 66) {
+      return candidate;
+    }
+    if (candidate && typeof candidate === 'object') {
+      if (typeof candidate.data === 'string' && candidate.data.startsWith('0x')) return candidate.data;
+      if (typeof candidate.result === 'string' && candidate.result.startsWith('0x')) return candidate.result;
+    }
+  }
+  return null;
+}
+
 async function quoteOutput(tokenIn, tokenOut, amountIn) {
   const provider = state.wallet.provider;
   if (!provider) return null;
@@ -778,10 +842,23 @@ async function quoteOutput(tokenIn, tokenOut, amountIn) {
         const amountOut = BigInt('0x' + result.slice(2, 66));
         if (amountOut > 0n) return { amountOut, fee };
       }
-    } catch {
+    } catch (err) {
+      // Some wallets return the revert data in the error; try to decode a 96-byte callback revert.
+      const revertData = extractRevertData(err);
+      if (revertData && revertData.length >= 2 + 64 * 3) {
+        try {
+          const amountOut = BigInt('0x' + revertData.slice(2, 66));
+          if (amountOut > 0n) return { amountOut, fee };
+        } catch {
+          // ignore
+        }
+      }
       // try next fee tier
     }
   }
+  // Fallback: use DexScreener price to compute an approximate quote.
+  const dexQuote = await quoteFromDexScreener(tokenOut, amountIn);
+  if (dexQuote) return dexQuote;
   return null;
 }
 
