@@ -21,6 +21,15 @@ const AXIOM_CHAINS = {
 };
 const FILTERS = ['all', ...CHAIN_ORDER];
 
+const BASE_CHAIN_ID = 8453;
+const BASE_CHAIN_HEX = '0x2105';
+const WETH_BASE = '0x4200000000000000000000000000000000000006';
+const SWAP_ROUTER_BASE = '0x2626664c2603336E57B271c5C0b26F421741e481';
+const QUOTER_BASE = '0x3d4e461371926089832c2386bd02a78d5f034138';
+const TRADE_AMOUNT_ETH = '0.0003';
+const TRADE_SLIPPAGE_BPS = 500; // 5%
+const WC_PROJECT_ID = '';
+
 const state = {
   launches: [],
   chains: {},
@@ -33,6 +42,10 @@ const state = {
   loaded: false,
   error: null,
   enabledChains: new Set(CHAIN_ORDER),
+  wallet: { provider: null, account: null, chainId: null, connected: false, kind: null },
+  autoTradeBase: false,
+  tradedBase: new Set(),
+  tradeLog: [],
 };
 
 try {
@@ -44,6 +57,16 @@ try {
       if (!state.enabledChains.size) state.enabledChains = new Set(CHAIN_ORDER);
     }
   }
+} catch {
+  // ignore storage errors
+}
+
+try {
+  state.autoTradeBase = localStorage.getItem('launch-radar:auto-trade-base') === '1';
+  const traded = localStorage.getItem('launch-radar:traded-base');
+  if (traded) state.tradedBase = new Set(JSON.parse(traded));
+  const log = localStorage.getItem('launch-radar:trade-log');
+  if (log) state.tradeLog = JSON.parse(log);
 } catch {
   // ignore storage errors
 }
@@ -284,6 +307,13 @@ function createLaunchCard(launch) {
   if (sourceUrl && sourceUrl !== chartUrl) links.append(makeLink(sourceUrl, chartUrl ? 'Source' : 'Details'));
   if (!chartUrl && !tradeUrl && !sourceUrl) links.append(el('span', 'txns', 'No link'));
 
+  if (launch.chain === 'base') {
+    const buyBtn = el('button', 'buy-btn', 'Buy');
+    buyBtn.type = 'button';
+    buyBtn.addEventListener('click', () => { void executeBuy(launch); });
+    links.append(buyBtn);
+  }
+
   footer.append(signals, links);
   card.append(top, stats, meta, footer);
   return card;
@@ -481,6 +511,7 @@ function render() {
   renderTelegram();
   renderErrorBanner();
   renderUpdated();
+  renderTrading();
 }
 
 async function refresh() {
@@ -509,6 +540,9 @@ async function refresh() {
     state.updatedAt = data.updatedAt || null;
     state.fetchedAt = Date.now();
     state.error = null;
+    if (state.autoTradeBase) {
+      void autoTradeBaseIfNeeded(data.launches);
+    }
   } catch (err) {
     state.error = err instanceof Error ? err.message : 'Network error';
   } finally {
@@ -520,10 +554,315 @@ async function refresh() {
   }
 }
 
+function shortWallet(address) {
+  if (!address) return '—';
+  const text = String(address);
+  if (text.length <= 12) return text;
+  return `${text.slice(0, 6)}…${text.slice(-4)}`;
+}
+
+function ethToWei(eth) {
+  const parts = String(eth).split('.');
+  const whole = parts[0] || '0';
+  const frac = (parts[1] || '').padEnd(18, '0').slice(0, 18);
+  return BigInt(whole) * 10n ** 18n + BigInt(frac || '0');
+}
+
+function addrToWord(address) {
+  return BigInt(address).toString(16).padStart(64, '0');
+}
+
+function uintToWord(value) {
+  return BigInt(value).toString(16).padStart(64, '0');
+}
+
+function getInjectedProvider() {
+  if (window.okxwallet && window.okxwallet.request) return { provider: window.okxwallet, kind: 'okx' };
+  if (window.ethereum && window.ethereum.request) return { provider: window.ethereum, kind: 'injected' };
+  return null;
+}
+
+async function connectWallet(kindHint) {
+  let provider = null;
+  let kind = null;
+
+  if (kindHint === 'walletconnect') {
+    if (!WC_PROJECT_ID) {
+      alert('WalletConnect needs a project ID. Add it to WC_PROJECT_ID in public/app.js.');
+      return;
+    }
+    try {
+      const mod = await import('https://esm.sh/@walletconnect/ethereum-provider@2');
+      const EthereumProvider = mod.EthereumProvider || mod.default;
+      provider = await EthereumProvider.init({
+        projectId: WC_PROJECT_ID,
+        chains: [BASE_CHAIN_ID],
+        showQrModal: true,
+      });
+      await provider.connect();
+      kind = 'walletconnect';
+    } catch (err) {
+      alert(`WalletConnect failed: ${err && err.message ? err.message : err}`);
+      return;
+    }
+  } else {
+    const injected = getInjectedProvider();
+    if (!injected) {
+      alert('No wallet found. Install OKX Wallet or MetaMask.');
+      return;
+    }
+    provider = injected.provider;
+    kind = injected.kind;
+    try {
+      await provider.request({ method: 'eth_requestAccounts' });
+    } catch (err) {
+      alert(`Connection rejected: ${err && err.message ? err.message : err}`);
+      return;
+    }
+  }
+
+  const accounts = await provider.request({ method: 'eth_accounts' });
+  const account = Array.isArray(accounts) && accounts.length ? accounts[0] : null;
+  const chainIdHex = await provider.request({ method: 'eth_chainId' });
+  const chainId = Number(chainIdHex);
+
+  state.wallet = { provider, account, chainId, connected: Boolean(account), kind };
+  if (chainId !== BASE_CHAIN_ID) await switchToBase();
+  renderTrading();
+  render();
+}
+
+async function switchToBase() {
+  const provider = state.wallet.provider;
+  if (!provider) return;
+  try {
+    await provider.request({
+      method: 'wallet_switchEthereumChain',
+      params: [{ chainId: BASE_CHAIN_HEX }],
+    });
+  } catch (err) {
+    if (err && (err.code === 4902 || err.code === -32603)) {
+      try {
+        await provider.request({
+          method: 'wallet_addEthereumChain',
+          params: [{
+            chainId: BASE_CHAIN_HEX,
+            chainName: 'Base',
+            nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+            rpcUrls: ['https://mainnet.base.org'],
+            blockExplorerUrls: ['https://basescan.org'],
+          }],
+        });
+      } catch (addErr) {
+        alert(`Could not add Base: ${addErr && addErr.message ? addErr.message : addErr}`);
+        return;
+      }
+    } else {
+      alert(`Could not switch to Base: ${err && err.message ? err.message : err}`);
+      return;
+    }
+  }
+  const chainIdHex = await provider.request({ method: 'eth_chainId' });
+  state.wallet.chainId = Number(chainIdHex);
+  renderTrading();
+}
+
+function disconnectWallet() {
+  state.wallet = { provider: null, account: null, chainId: null, connected: false, kind: null };
+  renderTrading();
+  render();
+}
+
+async function quoteOutput(tokenOut, amountInWei) {
+  const provider = state.wallet.provider;
+  if (!provider) return null;
+  const feeTiers = [10000, 3000, 500, 100];
+  for (const fee of feeTiers) {
+    try {
+      const data = '0xc6a5026a' +
+        addrToWord(WETH_BASE) +
+        addrToWord(tokenOut) +
+        uintToWord(fee) +
+        uintToWord(amountInWei) +
+        uintToWord(0);
+      const result = await provider.request({
+        method: 'eth_call',
+        params: [{ to: QUOTER_BASE, data }, 'latest'],
+      });
+      if (result && result.length >= 66) {
+        const amountOut = BigInt('0x' + result.slice(2, 66));
+        if (amountOut > 0n) return { amountOut, fee };
+      }
+    } catch {
+      // try next fee tier
+    }
+  }
+  return null;
+}
+
+function buildSwapCalldata(tokenOut, fee, recipient, amountInWei, amountOutMinWei, deadline) {
+  return '0x414bf389' +
+    addrToWord(WETH_BASE) +
+    addrToWord(tokenOut) +
+    uintToWord(fee) +
+    addrToWord(recipient) +
+    uintToWord(deadline) +
+    uintToWord(amountInWei) +
+    uintToWord(amountOutMinWei) +
+    uintToWord(0);
+}
+
+async function executeBuy(launch) {
+  if (!state.wallet.connected) {
+    await connectWallet();
+    if (!state.wallet.connected) return;
+  }
+  if (state.wallet.chainId !== BASE_CHAIN_ID) {
+    await switchToBase();
+    if (state.wallet.chainId !== BASE_CHAIN_ID) return;
+  }
+
+  const tokenOut = launch.address;
+  if (!tokenOut || !/^0x[0-9a-fA-F]{40}$/.test(tokenOut)) {
+    alert('No token address for this launch.');
+    return;
+  }
+
+  const amountInWei = ethToWei(TRADE_AMOUNT_ETH);
+  const quote = await quoteOutput(tokenOut, amountInWei);
+  const fee = quote ? quote.fee : 10000;
+  const amountOutMinWei = quote
+    ? (quote.amountOut * BigInt(10000 - TRADE_SLIPPAGE_BPS)) / 10000n
+    : 0n;
+  const deadline = Math.floor(Date.now() / 1000) + 600;
+  const data = buildSwapCalldata(tokenOut, fee, state.wallet.account, amountInWei, amountOutMinWei, deadline);
+
+  try {
+    const txHash = await state.wallet.provider.request({
+      method: 'eth_sendTransaction',
+      params: [{
+        from: state.wallet.account,
+        to: SWAP_ROUTER_BASE,
+        data,
+        value: '0x' + amountInWei.toString(16),
+      }],
+    });
+    const entry = `${new Date().toLocaleTimeString()} · ${launch.symbol || tokenOut} · ${txHash}`;
+    state.tradeLog.unshift(entry);
+    state.tradeLog = state.tradeLog.slice(0, 20);
+    try {
+      localStorage.setItem('launch-radar:trade-log', JSON.stringify(state.tradeLog));
+    } catch {
+      // ignore
+    }
+    state.tradedBase.add(tokenOut.toLowerCase());
+    try {
+      localStorage.setItem('launch-radar:traded-base', JSON.stringify([...state.tradedBase]));
+    } catch {
+      // ignore
+    }
+    renderTrading();
+  } catch (err) {
+    state.tradedBase.delete(String(tokenOut).toLowerCase());
+    try {
+      localStorage.setItem('launch-radar:traded-base', JSON.stringify([...state.tradedBase]));
+    } catch {
+      // ignore
+    }
+    alert(`Trade failed: ${err && err.message ? err.message : err}`);
+  }
+}
+
+async function autoTradeBaseIfNeeded(launches) {
+  if (!state.autoTradeBase || !state.wallet.connected) return;
+  if (state.wallet.chainId !== BASE_CHAIN_ID) return;
+  const baseLaunches = launches.filter((launch) => launch.chain === 'base' && launch.address);
+  for (const launch of baseLaunches) {
+    const key = String(launch.address).toLowerCase();
+    if (state.tradedBase.has(key)) continue;
+    state.tradedBase.add(key); // mark early to avoid duplicates
+    try {
+      localStorage.setItem('launch-radar:traded-base', JSON.stringify([...state.tradedBase]));
+    } catch {
+      // ignore
+    }
+    await executeBuy(launch);
+  }
+}
+
+function renderTrading() {
+  const status = $('walletStatus');
+  const address = $('walletAddress');
+  const chain = $('walletChain');
+  const btn = $('connectWalletBtn');
+  const disconnect = $('disconnectWalletBtn');
+  const auto = $('autoTradeBase');
+  const log = $('tradeLog');
+
+  if (state.wallet.connected && state.wallet.account) {
+    status.textContent = 'Wallet connected';
+    status.classList.add('is-connected');
+    address.textContent = shortWallet(state.wallet.account);
+    chain.textContent = state.wallet.chainId === BASE_CHAIN_ID ? 'Base' : `Chain ${state.wallet.chainId}`;
+    btn.textContent = shortWallet(state.wallet.account);
+    disconnect.hidden = false;
+  } else {
+    status.textContent = 'Wallet not connected';
+    status.classList.remove('is-connected');
+    address.textContent = '—';
+    chain.textContent = '—';
+    btn.textContent = 'Connect Wallet';
+    disconnect.hidden = true;
+  }
+
+  if (auto) {
+    auto.checked = state.autoTradeBase;
+  }
+
+  if (log) {
+    log.replaceChildren();
+    for (const entry of state.tradeLog) {
+      log.append(el('div', 'trade-log-entry', entry));
+    }
+  }
+}
+
 function init() {
   $('refreshBtn').addEventListener('click', () => {
     void refresh();
   });
+
+  const connectBtn = $('connectWalletBtn');
+  if (connectBtn) {
+    connectBtn.addEventListener('click', () => {
+      if (state.wallet.connected) return;
+      const choice = window.prompt('Wallet type: okx, injected, or walletconnect', 'okx');
+      if (choice === 'walletconnect') void connectWallet('walletconnect');
+      else void connectWallet('injected');
+    });
+  }
+
+  const disconnectBtn = $('disconnectWalletBtn');
+  if (disconnectBtn) {
+    disconnectBtn.addEventListener('click', () => disconnectWallet());
+  }
+
+  const autoToggle = $('autoTradeBase');
+  if (autoToggle) {
+    autoToggle.checked = state.autoTradeBase;
+    autoToggle.addEventListener('change', (event) => {
+      state.autoTradeBase = Boolean(event.target.checked);
+      try {
+        localStorage.setItem('launch-radar:auto-trade-base', state.autoTradeBase ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (state.autoTradeBase && state.wallet.connected) {
+        void autoTradeBaseIfNeeded(state.launches);
+      }
+      renderTrading();
+    });
+  }
 
   render();
   void refresh();
