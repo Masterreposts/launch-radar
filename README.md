@@ -92,12 +92,7 @@ Each chain runs two paper-trading bots. The bots do not send real orders. They o
 | New Launch | `new-launch` | A new launch appears on that chain |
 | Graduated | `graduated` | A new launch appears and already has a live market (`hasMarket`) |
 
-Trade rules (fixed in `src/paperTrades.js`):
-
-- Trade size: $1.
-- Target profit: $2.50.
-- Stop loss: 30% below entry.
-- Sell: 100% of the position.
+Trade rules (fixed in `src/paperTrades.js` (`PAPER_TRADE_DEFAULTS`)): trade size $1, target profit $2.50, stop loss 30%, sell 100%. Paper trades are stored in `data/paper-trades.json`. The Follow Dashboard (`/follow.html`) separates New Launch and Graduated bots and offers sell buttons at 10%, 30%, 50%, 70%, and 100% for all open trades in a group.
 
 A trade opens only when the launch has a price. Each bot opens at most one open trade per launch. While a trade is open, the poller updates its current price from the latest snapshot, or fetches it from GeckoTerminal when the token is not in the snapshot. A trade closes as `closed-target` when profit reaches the target, or `closed-stop` when the loss reaches the stop loss.
 
@@ -156,14 +151,19 @@ Copy `.env.example` to `.env` and change what you need.
 | `GECKO_STAGGER_MS` | `250` | Delay in milliseconds between GeckoTerminal calls. Helps avoid 429 errors |
 | `PAPER_PRICE_FETCH_LIMIT` | `3` | Maximum open paper trades that fetch a live price per poll (0 disables live fetches) |
 | `PAPER_PRICE_FETCH_STAGGER_MS` | `250` | Delay in milliseconds between live paper-trade price fetches |
+| `MIN_LIQUIDITY_USD` | `1000` | Minimum liquidity in USD for a launch to be tracked (honeypot/low-liquidity filter) |
+| `MIN_VOLUME_24H_USD` | `100` | Minimum 24h volume in USD for a launch to be tracked |
+| `REQUIRE_SELLS` | `true` | Require at least one sell in 24h before tracking (honeypot heuristic) |
 
-Paper trade settings are fixed in `src/paperTrades.js` (`PAPER_TRADE_DEFAULTS`): trade size $1, target profit $2.50, stop loss 30%, sell 100%. Paper trades are stored in `data/paper-trades.json`.
+Paper trade settings are fixed in `src/paperTrades.js` (`PAPER_TRADE_DEFAULTS`): trade size $1, target profit $2.50, stop loss 30%, sell 100%. Paper trades are stored in `data/paper-trades.json`. The Follow Dashboard (`/follow.html`) separates New Launch and Graduated bots and offers sell buttons at 10%, 30%, 50%, 70%, and 100% for all open trades in a group.
 
 ## API
 
 - `GET /api/launches` returns `{ updatedAt, launches, chains, errors, bot }`. `bot` contains only enabled, connected, and username status; it never exposes the token.
 - `GET /api/paper-trades` returns `{ trades, bots, summary }`. `trades` lists all paper trades (open and closed). `bots` lists all 16 sniping bots. `summary` contains `total`, `open`, `closed`, `realizedPnlUsd`, and `openSizeUsd`.
 - `GET /api/bots` returns `{ bots }` with all 16 sniping bots.
+- `POST /api/paper-trades/:id/sell` with `{ percent }` sells that percentage of one open trade at its current price.
+- `POST /api/paper-trades/sell-all` with `{ percent, strategy }` sells that percentage of all open trades for a bot group (`new-launch` or `graduated`).
 - `GET /healthz` returns `{ ok: true }`.
 - Static files are served from `public/`, including `/follow.html` and `/follow.js`.
 
