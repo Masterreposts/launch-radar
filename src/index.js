@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { config } from './config.js';
 import { CHAIN_IDS } from './chains.js';
 import { createAggregator } from './aggregator.js';
@@ -5,10 +6,36 @@ import { createStore } from './store.js';
 import { applyBaseline, createPoller } from './poller.js';
 import { createTelegramBot } from './telegram.js';
 import { createServer } from './server.js';
+import { createPaperTradeStore } from './paperTrades.js';
+import { createSniperBots } from './sniperBots.js';
+import { toNumber } from './format.js';
+import { GECKO_NETWORKS } from './providers/geckoterminal.js';
 
 async function main() {
   const store = createStore({ file: config.stateFile });
   store.load();
+
+  const paperTradeStore = createPaperTradeStore({ file: path.join(config.rootDir, 'data', 'paper-trades.json') });
+  paperTradeStore.load();
+
+  const priceFetcher = async (chain, address) => {
+    const network = GECKO_NETWORKS[chain];
+    if (!network || !address) return null;
+    const url = `https://api.geckoterminal.com/api/v2/networks/${network}/tokens/${address}`;
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'LaunchRadar/1.0' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) return null;
+      const payload = await response.json();
+      return toNumber(payload?.data?.attributes?.price_usd);
+    } catch {
+      return null;
+    }
+  };
+
+  const paperBots = createSniperBots({ paperTradeStore, priceFetcher, logger: console });
 
   const aggregator = createAggregator({ cacheTtlMs: config.cacheTtlMs, staggerMs: config.geckoStaggerMs });
   const state = store.getState();
@@ -72,8 +99,8 @@ async function main() {
     console.log('Telegram bot is off. Set TELEGRAM_BOT_TOKEN in .env to enable alerts.');
   }
 
-  const poller = createPoller({ aggregator, store, config, bot });
-  const server = createServer({ aggregator, getBotStatus: () => botStatus });
+  const poller = createPoller({ aggregator, store, config, bot, paperBots });
+  const server = createServer({ aggregator, getBotStatus: () => botStatus, paperTradeStore, paperBots });
 
   await new Promise((resolve, reject) => {
     server.once('error', reject);

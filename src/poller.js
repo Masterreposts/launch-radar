@@ -25,7 +25,7 @@ export function applyBaseline(store, snapshot, timestamp = new Date().toISOStrin
   return true;
 }
 
-export function createPoller({ aggregator, store, config, bot = null, logger = console, now = () => Date.now() }) {
+export function createPoller({ aggregator, store, config, bot = null, paperBots = null, logger = console, now = () => Date.now() }) {
   let timer = null;
   let running = false;
 
@@ -49,6 +49,15 @@ export function createPoller({ aggregator, store, config, bot = null, logger = c
       for (const chain of CHAIN_IDS) {
         const ids = newLaunches.filter((launch) => launch.chain === chain).map((launch) => launch.id);
         if (ids.length) store.markSeen(chain, ids);
+      }
+
+      if (paperBots) {
+        try {
+          await paperBots.onNewLaunches(newLaunches);
+          await paperBots.tick(snapshot);
+        } catch (err) {
+          logger.warn?.(`Paper bot update failed: ${err.message}`);
+        }
       }
 
       state.lastPollAt = new Date(now()).toISOString();

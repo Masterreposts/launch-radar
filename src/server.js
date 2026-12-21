@@ -29,6 +29,8 @@ function sendJson(response, statusCode, payload) {
 export function createServer({
   aggregator,
   getBotStatus = () => ({ enabled: false, connected: false, username: null }),
+  paperTradeStore = null,
+  paperBots = null,
   logger = console,
 }) {
   return http.createServer(async (request, response) => {
@@ -43,6 +45,21 @@ export function createServer({
 
       if (request.method === 'GET' && url.pathname === '/healthz') {
         sendJson(response, 200, { ok: true });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/paper-trades') {
+        const trades = paperTradeStore ? paperTradeStore.list() : [];
+        sendJson(response, 200, {
+          trades,
+          bots: paperBots ? paperBots.getBots() : [],
+          summary: paperTradeStore ? paperTradeStore.summary() : { total: 0, open: 0, closed: 0, realizedPnlUsd: 0, openSizeUsd: 0 },
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/bots') {
+        sendJson(response, 200, { bots: paperBots ? paperBots.getBots() : [] });
         return;
       }
 
